@@ -12,11 +12,19 @@ ARCHS ?= arm64 x86_64
 CODESIGN_IDENTITY ?= -
 VERSION ?=
 
-SOURCES := Sources/Guarana/main.swift
+# "dev" outside a git checkout; "-dirty" when there are uncommitted or untracked changes.
+GIT_COMMIT := $(shell git rev-parse --short HEAD 2>/dev/null || echo dev)$(shell git status --porcelain 2>/dev/null | grep -q . && echo -dirty)
+BUILD_DATE = $(shell date -u +%Y-%m-%dT%H:%M:%SZ)
+BUILD_ID := $(GIT_COMMIT) $(VERSION)
+
+SOURCES := $(wildcard Sources/Guarana/*.swift)
+SWIFTFLAGS := -O -wmo -swift-version 6
 ARCH_BINARIES := $(foreach arch,$(ARCHS),$(BUILD_DIR)/$(arch)/$(APP_NAME))
+BUILD_ID_FILE := $(BUILD_DIR)/build-id
+ICON_GENERATOR := $(BUILD_DIR)/generate-icon
 ZIP := $(BUILD_DIR)/$(APP_NAME).zip
 
-.PHONY: all app sign dist icon run clean
+.PHONY: all app sign dist icon test run clean FORCE
 
 all: app
 
@@ -24,27 +32,40 @@ app: $(MACOS_DIR)/$(APP_NAME) $(CONTENTS_DIR)/Info.plist $(RESOURCES_DIR)/AppIco
 
 $(BUILD_DIR)/%/$(APP_NAME): $(SOURCES)
 	mkdir -p $(@D) $(MODULE_CACHE_DIR)
-	swiftc -O -target $*-apple-macos$(MIN_MACOS) -module-cache-path $(MODULE_CACHE_DIR) \
-		-framework AppKit -o $@ $^
+	swiftc $(SWIFTFLAGS) -target $*-apple-macos$(MIN_MACOS) -module-cache-path $(MODULE_CACHE_DIR) \
+		-o $@ $^
 
 $(MACOS_DIR)/$(APP_NAME): $(ARCH_BINARIES)
 	mkdir -p $(@D)
 	lipo -create -output $@ $^
 
-$(CONTENTS_DIR)/Info.plist: Info.plist
+# Rewritten only when the commit or version changes, so that the Info.plist is restamped
+# after a commit even if no source file changed.
+$(BUILD_ID_FILE): FORCE
+	@mkdir -p $(@D)
+	@echo '$(BUILD_ID)' | cmp -s - $@ || echo '$(BUILD_ID)' > $@
+
+# Depends on the binary too, so the build date tracks each rebuild.
+$(CONTENTS_DIR)/Info.plist: Info.plist $(MACOS_DIR)/$(APP_NAME) $(BUILD_ID_FILE)
 	mkdir -p $(@D)
 	cp $< $@
+	/usr/libexec/PlistBuddy -c 'Add :GuaranaGitCommit string "$(GIT_COMMIT)"' \
+		-c 'Add :GuaranaBuildDate string "$(BUILD_DATE)"' $@
 ifneq ($(VERSION),)
-	/usr/libexec/PlistBuddy -c "Set :CFBundleShortVersionString $(VERSION)" $@
+	/usr/libexec/PlistBuddy -c 'Set :CFBundleShortVersionString "$(VERSION)"' $@
 endif
 
 $(RESOURCES_DIR)/AppIcon.icns: Resources/AppIcon.icns
 	mkdir -p $(@D)
 	cp $< $@
 
-# Regenerate Resources/AppIcon.{icns,png} from scripts/generate-icon.swift.
+# Regenerate Resources/AppIcon.{icns,png}. The generator shares the glyph geometry with
+# the menu bar icon.
 icon:
-	swift scripts/generate-icon.swift Resources
+	mkdir -p $(BUILD_DIR) $(MODULE_CACHE_DIR)
+	swiftc -O -parse-as-library -module-cache-path $(MODULE_CACHE_DIR) -o $(ICON_GENERATOR) \
+		Sources/Guarana/GuaranaGlyph.swift scripts/generate-icon.swift
+	$(ICON_GENERATOR) Resources
 
 sign: app
 	codesign --force --options runtime --timestamp$(if $(filter -,$(CODESIGN_IDENTITY)),=none,) \
@@ -55,8 +76,11 @@ dist: sign
 	rm -f $(ZIP)
 	ditto -c -k --norsrc --noextattr --keepParent $(APP_DIR) $(ZIP)
 
+test:
+	swift test
+
 run: app
 	open $(APP_DIR)
 
 clean:
-	rm -rf $(BUILD_DIR)
+	rm -rf $(BUILD_DIR) .build
