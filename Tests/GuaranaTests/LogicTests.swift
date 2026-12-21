@@ -2,17 +2,26 @@ import AppKit
 import Testing
 @testable import Guarana
 
-/// A throwaway defaults domain, removed again when the test is done with it.
+/// Throwaway defaults, stored in a temporary folder that is deleted with them.
+///
+/// A plain suite name would put them in ~/Library/Preferences, where the preferences
+/// daemon writes an empty file back even after the domain is removed.
 private final class ScratchDefaults {
     let defaults: UserDefaults
-    private let name = "guarana.tests.\(UUID().uuidString)"
+    private let folder: URL
+    private let name: String
 
     init() {
+        folder = FileManager.default.temporaryDirectory.appendingPathComponent("guarana.tests.\(UUID().uuidString)")
+        try! FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        name = folder.appendingPathComponent("defaults").path
         defaults = UserDefaults(suiteName: name)!
     }
 
     deinit {
         defaults.removePersistentDomain(forName: name)
+        defaults.synchronize()
+        try? FileManager.default.removeItem(at: folder)
     }
 }
 
