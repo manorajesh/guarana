@@ -11,25 +11,51 @@ permissions:
   contents: read
 
 jobs:
+  # Runs for every push and pull request, with a read-only token and no secrets.
   build:
     runs-on: macos-15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Test
+        run: make test
+
+      - name: Build (ad-hoc signed)
+        run: make dist
+
+      - name: Upload build artifact
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: Guarana-${{ github.sha }}
+          path: build/Guarana.zip
+
+  # Runs only for version tags. This is the only job that can write to the repository or
+  # see the signing secrets.
+  release:
+    if: startsWith(github.ref, 'refs/tags/v')
+    needs: build
+    runs-on: macos-15
     permissions:
-      contents: write # needed to publish releases on tag pushes
+      contents: write # to publish the release
     env:
       # Signing + notarization run only when these secrets are configured; otherwise the
       # app is ad-hoc signed and users have to approve it in Privacy & Security on first launch.
       HAS_SIGNING: ${{ secrets.MACOS_CERTIFICATE != '' && secrets.APPLE_ID != '' }}
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
 
       - name: Determine version
-        id: version
         run: |
-          if [[ "$GITHUB_REF" == refs/tags/v* ]]; then
-            echo "version=${GITHUB_REF_NAME#v}" >> "$GITHUB_OUTPUT"
-          else
-            echo "version=$(/usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' Info.plist)" >> "$GITHUB_OUTPUT"
+          version="${GITHUB_REF_NAME#v}"
+          if [[ ! "$version" =~ ^[0-9]+(\.[0-9]+){0,2}$ ]]; then
+            echo "::error::Tag '$GITHUB_REF_NAME' is not of the form v1, v1.2 or v1.2.3"
+            exit 1
           fi
+          echo "VERSION=$version" >> "$GITHUB_ENV"
 
       - name: Import Developer ID certificate
         if: env.HAS_SIGNING == 'true'
@@ -44,16 +70,20 @@ jobs:
           security set-keychain-settings -lut 21600 "$KEYCHAIN"
           security unlock-keychain -p "$KEYCHAIN_PASSWORD" "$KEYCHAIN"
           security import "$RUNNER_TEMP/cert.p12" -P "$MACOS_CERTIFICATE_PASSWORD" \
-            -A -t cert -f pkcs12 -k "$KEYCHAIN"
+            -T /usr/bin/codesign -t cert -f pkcs12 -k "$KEYCHAIN"
+          rm "$RUNNER_TEMP/cert.p12"
           security set-key-partition-list -S apple-tool:,apple: -k "$KEYCHAIN_PASSWORD" "$KEYCHAIN"
           security list-keychains -d user -s "$KEYCHAIN" $(security list-keychains -d user | tr -d '"')
-          rm "$RUNNER_TEMP/cert.p12"
           IDENTITY=$(security find-identity -v -p codesigning "$KEYCHAIN" \
             | grep -o '"Developer ID Application: [^"]*"' | head -1 | tr -d '"')
+          if [[ -z "$IDENTITY" ]]; then
+            echo "::error::No Developer ID Application identity found in MACOS_CERTIFICATE"
+            exit 1
+          fi
           echo "CODESIGN_IDENTITY=$IDENTITY" >> "$GITHUB_ENV"
 
       - name: Build and sign
-        run: make dist VERSION="${{ steps.version.outputs.version }}" CODESIGN_IDENTITY="${CODESIGN_IDENTITY:--}"
+        run: make dist VERSION="$VERSION" CODESIGN_IDENTITY="${CODESIGN_IDENTITY:--}"
 
       - name: Notarize and staple
         if: env.HAS_SIGNING == 'true'
@@ -70,21 +100,14 @@ jobs:
           rm build/Guarana.zip
           ditto -c -k --norsrc --noextattr --keepParent build/Guarana.app build/Guarana.zip
 
-      - name: Upload build artifact
-        uses: actions/upload-artifact@v4
-        with:
-          name: Guarana-${{ steps.version.outputs.version }}
-          path: build/Guarana.zip
-
       - name: Publish GitHub release
-        if: startsWith(github.ref, 'refs/tags/v')
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          ASSET="Guarana-${{ steps.version.outputs.version }}.zip"
-          cp build/Guarana.zip "build/$ASSET"
-          gh release create "$GITHUB_REF_NAME" "build/$ASSET" \
-            --title "Guarana ${{ steps.version.outputs.version }}" --generate-notes --verify-tag
+          ASSET="build/Guarana-$VERSION.zip"
+          cp build/Guarana.zip "$ASSET"
+          gh release create "$GITHUB_REF_NAME" "$ASSET" \
+            --title "Guarana $VERSION" --generate-notes --verify-tag
 
       - name: Clean up keychain
         if: always() && env.HAS_SIGNING == 'true'

@@ -1,34 +1,10 @@
-#!/usr/bin/env swift
-// Renders the Guarana app icon (AppIcon.icns + a 1024px PNG) from the same
-// guarana-berry geometry the menu bar icon uses in Sources/Guarana/main.swift.
+// Renders the Guarana app icon (AppIcon.icns + a 1024px PNG) from the guarana-berry
+// geometry in Sources/Guarana/GuaranaGlyph.swift, which the menu bar icon also uses.
 //
-// Usage: swift scripts/generate-icon.swift <output-dir>
+// Run it with `make icon`, which compiles this file together with that one.
 
 import AppKit
 import CoreGraphics
-
-// MARK: - Glyph geometry (22pt menu bar coordinate space, y-up)
-
-private func leafPaths() -> (back: CGPath, front: CGPath) {
-    let leaf = CGMutablePath()
-    leaf.move(to: CGPoint(x: 6.0, y: 13.6))
-    leaf.addCurve(to: CGPoint(x: 9.4, y: 21.0),
-                  control1: CGPoint(x: 5.6, y: 16.6), control2: CGPoint(x: 6.7, y: 20.8))
-    leaf.addCurve(to: CGPoint(x: 13.2, y: 17.1),
-                  control1: CGPoint(x: 12.0, y: 21.2), control2: CGPoint(x: 13.7, y: 19.5))
-    leaf.addCurve(to: CGPoint(x: 6.0, y: 13.6),
-                  control1: CGPoint(x: 11.1, y: 15.9), control2: CGPoint(x: 8.7, y: 14.5))
-    leaf.closeSubpath()
-
-    var t = CGAffineTransform(translationX: 9.6 + 4.2, y: 17.4 - 0.2)
-    t = t.rotated(by: -42.0 * .pi / 180)
-    t = t.translatedBy(x: -9.6, y: -17.4)
-    return (leaf, leaf.copy(using: &t)!)
-}
-
-private let fruitRect = CGRect(x: 3.0, y: 2.2, width: 16.0, height: 16.0)
-private let ringRect = CGRect(x: 6.1, y: 5.3, width: 9.8, height: 9.8)
-private let seedRect = CGRect(x: 8.6, y: 7.8, width: 4.8, height: 4.8)
 
 // MARK: - Helpers
 
@@ -113,13 +89,13 @@ private func render(size px: Int) -> CGImage {
     ctx.restoreGState()
 
     // Glyph: centre the menu bar artwork on the tile.
-    let (backLeaf, frontLeaf) = leafPaths()
+    let (backLeaf, frontLeaf) = GuaranaGlyph.leaves()
     let fruit = CGMutablePath()
-    fruit.addEllipse(in: fruitRect)
-    fruit.addEllipse(in: ringRect)
-    let seed = CGPath(ellipseIn: seedRect, transform: nil)
+    fruit.addEllipse(in: GuaranaGlyph.fruit)
+    fruit.addEllipse(in: GuaranaGlyph.ring)
+    let seed = CGPath(ellipseIn: GuaranaGlyph.seed, transform: nil)
 
-    let bounds = CGPath(ellipseIn: fruitRect, transform: nil).boundingBoxOfPath
+    let bounds = CGPath(ellipseIn: GuaranaGlyph.fruit, transform: nil).boundingBoxOfPath
         .union(backLeaf.boundingBoxOfPath).union(frontLeaf.boundingBoxOfPath)
     let scale: CGFloat = 440 / max(bounds.width, bounds.height)
     var g = CGAffineTransform(translationX: 512, y: 512 - 6)
@@ -130,7 +106,7 @@ private func render(size px: Int) -> CGImage {
     let front = frontLeaf.copy(using: &g)!
     let body = fruit.copy(using: &g)!
     let pit = seed.copy(using: &g)!
-    let ringHole = CGPath(ellipseIn: ringRect, transform: &g)
+    let ringHole = CGPath(ellipseIn: GuaranaGlyph.ring, transform: &g)
 
     // Each layer is filled and bevelled before the next one stacks on top of it.
     withShadow(ctx, offsetY: -10, blur: 22, alpha: 0.24) {
@@ -172,23 +148,28 @@ private func writePNG(_ image: CGImage, to url: URL) throws {
     try data.write(to: url)
 }
 
-let outDir = URL(fileURLWithPath: CommandLine.arguments.dropFirst().first ?? "Resources")
-let fm = FileManager.default
-let iconset = outDir.appendingPathComponent("AppIcon.iconset")
-try? fm.removeItem(at: iconset)
-try fm.createDirectory(at: iconset, withIntermediateDirectories: true)
+@main
+enum GenerateIcon {
+    static func main() throws {
+        let outDir = URL(fileURLWithPath: CommandLine.arguments.dropFirst().first ?? "Resources")
+        let fm = FileManager.default
+        let iconset = outDir.appendingPathComponent("AppIcon.iconset")
+        try? fm.removeItem(at: iconset)
+        try fm.createDirectory(at: iconset, withIntermediateDirectories: true)
 
-for points in [16, 32, 128, 256, 512] {
-    try writePNG(render(size: points), to: iconset.appendingPathComponent("icon_\(points)x\(points).png"))
-    try writePNG(render(size: points * 2), to: iconset.appendingPathComponent("icon_\(points)x\(points)@2x.png"))
+        for points in [16, 32, 128, 256, 512] {
+            try writePNG(render(size: points), to: iconset.appendingPathComponent("icon_\(points)x\(points).png"))
+            try writePNG(render(size: points * 2), to: iconset.appendingPathComponent("icon_\(points)x\(points)@2x.png"))
+        }
+        try writePNG(render(size: 1024), to: outDir.appendingPathComponent("AppIcon.png"))
+
+        let iconutil = Process()
+        iconutil.executableURL = URL(fileURLWithPath: "/usr/bin/iconutil")
+        iconutil.arguments = ["-c", "icns", iconset.path, "-o", outDir.appendingPathComponent("AppIcon.icns").path]
+        try iconutil.run()
+        iconutil.waitUntilExit()
+        try fm.removeItem(at: iconset)
+        guard iconutil.terminationStatus == 0 else { exit(1) }
+        print("Wrote \(outDir.path)/AppIcon.icns and AppIcon.png")
+    }
 }
-try writePNG(render(size: 1024), to: outDir.appendingPathComponent("AppIcon.png"))
-
-let iconutil = Process()
-iconutil.executableURL = URL(fileURLWithPath: "/usr/bin/iconutil")
-iconutil.arguments = ["-c", "icns", iconset.path, "-o", outDir.appendingPathComponent("AppIcon.icns").path]
-try iconutil.run()
-iconutil.waitUntilExit()
-try fm.removeItem(at: iconset)
-guard iconutil.terminationStatus == 0 else { exit(1) }
-print("Wrote \(outDir.path)/AppIcon.icns and AppIcon.png")
